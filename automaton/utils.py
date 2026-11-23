@@ -154,17 +154,38 @@ async def _flash(course_id, book_id, spider, pacing=None):
         done = _load_ledger() if _paper_config['skip-finished'] else {}
         logger.info(f'[记账] | 本地已记录 {len(done)} 个任务点（{_ledger_path()}）')
 
+        done_ids = set(done)
+
+        def _subtree_done(node, cache={}):
+            """整棵子树的任务点是否都在本地记账里。
+
+            不能只看 `unitStudyPercent`：目录节点的百分比是按权重算的，
+            可能有叶子任务点没交、父节点却已经四舍五入到 100。此时若在
+            父节点就直接跳过，那一个点会永远漏掉，平台最后停在 97.x%。
+            """
+            key = id(node)
+            if key in cache:
+                return cache[key]
+            if not node.child:
+                cache[key] = node.task.get('id') in done_ids
+                return cache[key]
+            cache[key] = all(_subtree_done(c, cache) for c in node.child)
+            return cache[key]
+
         async def dfs(node, depth=0):
             if pacing.exhausted:
                 return
             task = node.task
             logger.info(f"[刷任务点] | {PLACEHOLDER * depth} {task.get('name', task.get('book_id'))}")
 
-            if _paper_config['skip-finished'] and (
-                task.get('unitStudyPercent') == 100 or task.get('id') in done
-            ):
-                logger.info(f"[刷任务点] | {PLACEHOLDER * depth} 跳过（已完成）")
-                return
+            if _paper_config['skip-finished']:
+                if task.get('id') in done_ids:
+                    logger.info(f"[刷任务点] | {PLACEHOLDER * depth} 跳过（已完成）")
+                    return
+                # 目录节点：只有整棵子树都交过，才允许跳过
+                if node.child and task.get('unitStudyPercent') == 100 and _subtree_done(node):
+                    logger.info(f"[刷任务点] | {PLACEHOLDER * depth} 跳过（已完成）")
+                    return
 
             if 'paperId' in task:  # 有题目才算任务点
                 try:
